@@ -272,7 +272,8 @@ fn pick_episode_id(
     air_date: Option<&str>,
     fuzzy_days: i64,
 ) -> Option<u64> {
-    pick_episode(episodes, target_sort, air_date, fuzzy_days).map(|ep| ep.id)
+    pick_episode(episodes, target_sort, air_date, fuzzy_days, None)
+        .map(|ep| ep.id)
 }
 
 /// Same matching logic as [`pick_episode_id`] but returns the whole episode so
@@ -283,6 +284,7 @@ fn pick_episode<'a>(
     target_sort: u32,
     air_date: Option<&str>,
     fuzzy_days: i64,
+    same_day_rank: Option<usize>,
 ) -> Option<&'a BangumiEpisode> {
     if let Some(date) = air_date {
         let candidates: Vec<(i64, &BangumiEpisode)> = episodes
@@ -297,17 +299,36 @@ fn pick_episode<'a>(
             let min_diff =
                 candidates.iter().map(|(d, _)| *d).min().unwrap_or(i64::MAX);
 
-            let group = candidates
+            let mut group: Vec<&BangumiEpisode> = candidates
                 .iter()
                 .filter(|(d, _)| *d == min_diff)
-                .map(|(_, ep)| *ep);
+                .map(|(_, ep)| *ep)
+                .collect();
+            group.sort_by(|a, b| a.sort.total_cmp(&b.sort));
 
-            // Prefer the episode in the tie group whose sort matches the
-            // target sort; fall back to the first element in the group.
+            // Disambiguate same-day ties in priority order:
+            // 1. Exact `sort` match (BGM continuous numbering).
+            // 2. Exact `ep` match (season-local episode number on BGM).
+            // 3. Local same-day ordinal `same_day_rank` among regular episodes.
+            // 4. First episode in the tie group.
             let chosen = group
-                .clone()
+                .iter()
+                .copied()
                 .find(|ep| is_exact_sort(ep.sort, target_sort))
-                .or_else(|| group.clone().next());
+                .or_else(|| {
+                    group.iter().copied().find(|ep| {
+                        ep.ep > 0.0 && is_exact_sort(ep.ep, target_sort)
+                    })
+                })
+                .or_else(|| {
+                    let rank = same_day_rank?;
+                    group
+                        .iter()
+                        .copied()
+                        .filter(|ep| !is_special_or_recap(ep))
+                        .nth(rank)
+                })
+                .or_else(|| group.first().copied());
 
             if let Some(ep) = chosen {
                 // Tier 2: Single-Episode Drift Guard (单集跨周防漂移守护)
@@ -2646,8 +2667,13 @@ pub async fn sync_episodes(
     let ep_ids: Vec<u64> = eps
         .iter()
         .filter_map(|(sort, air_date)| {
-            let mut ep =
-                pick_episode(&ep_list.data, *sort, air_date.as_deref(), 2)?;
+            let mut ep = pick_episode(
+                &ep_list.data,
+                *sort,
+                air_date.as_deref(),
+                2,
+                None,
+            )?;
             // Tier 1 Preemptive Target Claim Prohibition (前车不准抢后车的坑):
             if !is_exact_sort(ep.sort, *sort) && ep.sort > *sort as f64 {
                 let cand_int = ep.sort.round() as u32;
@@ -2671,19 +2697,21 @@ pub async fn sync_episodes(
                 }
             }
             if claimed_ids.contains(&ep.id) {
-                let fallback = ep_list.data.iter().find(|e| {
-                    is_exact_sort(e.sort, *sort) && !claimed_ids.contains(&e.id)
-                });
-                if let Some(same) = fallback {
+                if let Some(alt) = resolve_claimed_collision(
+                    &ep_list.data,
+                    &claimed_ids,
+                    ep,
+                    *sort,
+                ) {
                     debug!(
                         subject_id,
                         target_sort = sort,
                         stolen_id = ep.id,
-                        fallback_id = same.id,
+                        fallback_id = alt.id,
                         "bangumi: candidate already claimed in batch — \
-                         reverted to exact sort"
+                         reassigned to unclaimed fallback"
                     );
-                    ep = same;
+                    ep = alt;
                 } else {
                     debug!(
                         subject_id,
@@ -2736,6 +2764,51 @@ pub async fn sync_episodes(
     Ok(ep_ids)
 }
 
+/// Resolve a batch duplicate claim when `claimed_ids` already contains `ep.id`.
+///
+/// 1. Prefer an unclaimed episode matching `target_sort` exactly (preserves
+///    retrospective collision revert when a server mis-dates an episode).
+/// 2. Otherwise, if `ep` has a non-empty `date`, pick the next unclaimed
+///    regular episode in `episodes` sharing that exact air date (sorted by
+///    `sort` ascending) — handles same-day multi-episode releases when both
+///    `sort` and `ep` are offset and no `same_day_rank` is available.
+fn resolve_claimed_collision<'a>(
+    episodes: &'a [BangumiEpisode],
+    claimed_ids: &std::collections::HashSet<u64>,
+    ep: &'a BangumiEpisode,
+    target_sort: u32,
+) -> Option<&'a BangumiEpisode> {
+    if let Some(same_sort) = episodes.iter().find(|e| {
+        is_exact_sort(e.sort, target_sort) && !claimed_ids.contains(&e.id)
+    }) {
+        return Some(same_sort);
+    }
+    let ep_date = ep.date.as_deref().filter(|d| !d.is_empty())?;
+    let mut same_day: Vec<&BangumiEpisode> = episodes
+        .iter()
+        .filter(|e| {
+            !claimed_ids.contains(&e.id)
+                && !is_special_or_recap(e)
+                && e.date.as_deref() == Some(ep_date)
+        })
+        .collect();
+    same_day.sort_by(|a, b| a.sort.total_cmp(&b.sort));
+    same_day.into_iter().next()
+}
+
+/// A pending history episode to match against a Bangumi subject during backfill.
+#[derive(Debug, Clone)]
+pub struct BackfillEpisode {
+    /// Episode number within the media-server season (`IndexNumber`).
+    pub index: i64,
+    /// Air date reported by the media server or TMDB.
+    pub air_date: Option<String>,
+    /// 0-based ordinal among episodes in the same media-server season that
+    /// share the same air date. Used to disambiguate same-day releases when
+    /// both `sort` and `ep` differ from the media-server index.
+    pub same_day_rank: Option<usize>,
+}
+
 /// Outcome of [`mark_backfill_in_subject`].
 #[derive(Debug, Default, Clone)]
 pub struct BackfillMarkOutcome {
@@ -2757,7 +2830,7 @@ pub struct BackfillMarkOutcome {
 /// 1. Ensure the subject is collected (added as *Watching* when absent).
 /// 2. Fetch the subject's episode list and the user's per-episode watched
 ///    state — one request each, regardless of how many episodes are pending.
-/// 3. For each pending `(index, air_date)`, resolve it to a Bangumi episode by
+/// 3. For each pending [`BackfillEpisode`], resolve it to a Bangumi episode by
 ///    air-date proximity (≤ 2 days) with a `sort = index + ep_offset` fallback.
 ///    An episode that resolves is *consumed*; one already watched on Bangumi is
 ///    skipped (not re-marked) but still consumed.
@@ -2768,7 +2841,7 @@ pub struct BackfillMarkOutcome {
 pub async fn mark_backfill_in_subject(
     api: &BangumiApi,
     subject_id: u64,
-    pending: &[(i64, Option<String>)],
+    pending: &[BackfillEpisode],
     ep_offset: i64,
 ) -> Result<BackfillMarkOutcome> {
     let mut outcome = BackfillMarkOutcome::default();
@@ -2780,8 +2853,9 @@ pub async fn mark_backfill_in_subject(
 
     let batch_targets: std::collections::HashSet<u32> = pending
         .iter()
-        .filter_map(|(idx, _)| {
-            idx.checked_add(ep_offset)
+        .filter_map(|item| {
+            item.index
+                .checked_add(ep_offset)
                 .and_then(|s| u32::try_from(s).ok())
                 .filter(|&s| s > 0)
         })
@@ -2791,7 +2865,8 @@ pub async fn mark_backfill_in_subject(
     let mut claimed_ids: std::collections::HashSet<u64> =
         std::collections::HashSet::new();
 
-    for (index, air_date) in pending {
+    for item in pending {
+        let index = item.index;
         // The sort fallback only applies when index + offset is a valid sort.
         let Some(target_sort) = index
             .checked_add(ep_offset)
@@ -2800,9 +2875,13 @@ pub async fn mark_backfill_in_subject(
         else {
             continue;
         };
-        let Some(mut ep) =
-            pick_episode(&ep_list.data, target_sort, air_date.as_deref(), 2)
-        else {
+        let Some(mut ep) = pick_episode(
+            &ep_list.data,
+            target_sort,
+            item.air_date.as_deref(),
+            2,
+            item.same_day_rank,
+        ) else {
             continue;
         };
 
@@ -2840,21 +2919,22 @@ pub async fn mark_backfill_in_subject(
 
         // Tier 1 Retrospective Claim Tracking (后向独占检查):
         if claimed_ids.contains(&ep.id) {
-            let fallback = ep_list.data.iter().find(|e| {
-                is_exact_sort(e.sort, target_sort)
-                    && !claimed_ids.contains(&e.id)
-            });
-            if let Some(same_sort_ep) = fallback {
+            if let Some(alt) = resolve_claimed_collision(
+                &ep_list.data,
+                &claimed_ids,
+                ep,
+                target_sort,
+            ) {
                 debug!(
                     subject_id,
                     index,
                     target_sort,
                     stolen_id = ep.id,
-                    fallback_id = same_sort_ep.id,
+                    fallback_id = alt.id,
                     "bangumi: candidate already claimed in backfill batch — \
-                     reverted to exact sort"
+                     reassigned to unclaimed fallback"
                 );
-                ep = same_sort_ep;
+                ep = alt;
             } else {
                 debug!(
                     subject_id,
@@ -2867,7 +2947,7 @@ pub async fn mark_backfill_in_subject(
             }
         }
         claimed_ids.insert(ep.id);
-        matched.push((*index, ep.id, ep.sort as u64));
+        matched.push((index, ep.id, ep.sort as u64));
     }
 
     // Nothing in `pending` belongs to this subject: return without touching
@@ -3581,6 +3661,18 @@ mod tests {
 
     // ── mark_backfill_in_subject ──────────────────────────────────────────────
 
+    fn bf(
+        index: i64,
+        air_date: Option<&str>,
+        same_day_rank: Option<usize>,
+    ) -> BackfillEpisode {
+        BackfillEpisode {
+            index,
+            air_date: air_date.map(str::to_owned),
+            same_day_rank,
+        }
+    }
+
     #[tokio::test]
     async fn mark_backfill_matches_air_date_and_skips_already_watched() {
         let server = MockServer::start().await;
@@ -3634,10 +3726,10 @@ mod tests {
 
         let api = make_api(&server).await;
         let pending = vec![
-            (87, Some("2026-05-25".to_owned())),
-            (88, Some("2026-06-01".to_owned())),
+            bf(87, Some("2026-05-25"), None),
+            bf(88, Some("2026-06-01"), None),
             // Belongs to another collection; matches no episode here.
-            (10, Some("2010-01-01".to_owned())),
+            bf(10, Some("2010-01-01"), None),
         ];
         let out = mark_backfill_in_subject(&api, 400, &pending, 0)
             .await
@@ -3701,8 +3793,8 @@ mod tests {
 
         let api = make_api(&server).await;
         let pending = vec![
-            (1, Some("2026-01-01".to_owned())),
-            (2, Some("2026-01-08".to_owned())),
+            bf(1, Some("2026-01-01"), None),
+            bf(2, Some("2026-01-08"), None),
         ];
         let out = mark_backfill_in_subject(&api, 401, &pending, 0)
             .await
@@ -3762,8 +3854,8 @@ mod tests {
 
         let api = make_api(&server).await;
         let pending = vec![
-            (9, Some("2020-08-29".to_owned())),
-            (10, Some("2020-09-05".to_owned())),
+            bf(9, Some("2020-08-29"), None),
+            bf(10, Some("2020-09-05"), None),
         ];
         let out = mark_backfill_in_subject(&api, 403, &pending, 0)
             .await
@@ -3821,9 +3913,9 @@ mod tests {
         let api = make_api(&server).await;
         // Emby/TMDB metadata with Ep 10 mistakenly entered as 2020-10-18.
         let pending = vec![
-            (9, Some("2020-10-11".to_owned())),
-            (10, Some("2020-10-18".to_owned())),
-            (11, Some("2020-10-18".to_owned())),
+            bf(9, Some("2020-10-11"), None),
+            bf(10, Some("2020-10-18"), None),
+            bf(11, Some("2020-10-18"), None),
         ];
         let out = mark_backfill_in_subject(&api, 313634, &pending, 0)
             .await
@@ -3893,8 +3985,8 @@ mod tests {
         let api = make_api(&server).await;
         // Target 2 erroneously dated as target 1 ("2024-10-01").
         let pending = vec![
-            (1, Some("2024-10-01".to_owned())),
-            (2, Some("2024-10-01".to_owned())),
+            bf(1, Some("2024-10-01"), None),
+            bf(2, Some("2024-10-01"), None),
         ];
         let out = mark_backfill_in_subject(&api, 500, &pending, 0)
             .await
@@ -3904,6 +3996,223 @@ mod tests {
         consumed.sort_unstable();
         assert_eq!(consumed, vec![1, 2]);
         assert_eq!(out.marked, vec![101, 102]);
+    }
+
+    #[tokio::test]
+    async fn mark_backfill_cross_season_same_day_marks_all_with_ep_and_rank() {
+        let server = MockServer::start().await;
+
+        Mock::given(method("GET"))
+            .and(path("/users/testuser/collections/345810"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({ "type": 3, "subject_id": 345810 }),
+            ))
+            .mount(&server)
+            .await;
+        // BGM subject 345810: continuous sort 16..20, season-local ep 1..5,
+        // with 16 and 17 sharing the same airdate 2024-06-01.
+        Mock::given(method("GET"))
+            .and(path("/episodes"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({
+                    "total": 5,
+                    "data": [
+                        { "id": 1600, "sort": 16.0, "ep": 1.0,
+                          "date": "2024-06-01" },
+                        { "id": 1700, "sort": 17.0, "ep": 2.0,
+                          "date": "2024-06-01" },
+                        { "id": 1800, "sort": 18.0, "ep": 3.0,
+                          "date": "2024-06-05" },
+                        { "id": 1900, "sort": 19.0, "ep": 4.0,
+                          "date": "2024-06-12" },
+                        { "id": 2000, "sort": 20.0, "ep": 5.0,
+                          "date": "2024-06-19" },
+                    ],
+                }),
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/users/-/collections/345810/episodes"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "data": [] })),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/users/-/collections/345810/episodes"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let api = make_api(&server).await;
+        let pending = vec![
+            bf(1, Some("2024-06-01"), Some(0)),
+            bf(2, Some("2024-06-01"), Some(1)),
+            bf(3, Some("2024-06-05"), Some(0)),
+            bf(4, Some("2024-06-12"), Some(0)),
+            bf(5, Some("2024-06-19"), Some(0)),
+        ];
+        let out = mark_backfill_in_subject(&api, 345810, &pending, 0)
+            .await
+            .unwrap();
+
+        let mut consumed = out.consumed.clone();
+        consumed.sort_unstable();
+        assert_eq!(consumed, vec![1, 2, 3, 4, 5]);
+        assert_eq!(out.marked, vec![1600, 1700, 1800, 1900, 2000]);
+    }
+
+    #[tokio::test]
+    async fn mark_backfill_same_day_collision_fallback_without_ep_or_rank() {
+        let server = MockServer::start().await;
+
+        Mock::given(method("GET"))
+            .and(path("/users/testuser/collections/501"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({ "type": 3, "subject_id": 501 }),
+            ))
+            .mount(&server)
+            .await;
+        // Both `sort` and `ep` are continuous (16, 17), and caller has no
+        // `same_day_rank` (e.g. non-Emby source).
+        Mock::given(method("GET"))
+            .and(path("/episodes"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({
+                    "total": 2,
+                    "data": [
+                        { "id": 1601, "sort": 16.0, "ep": 16.0,
+                          "date": "2024-06-01" },
+                        { "id": 1701, "sort": 17.0, "ep": 17.0,
+                          "date": "2024-06-01" },
+                    ],
+                }),
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/users/-/collections/501/episodes"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "data": [] })),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/users/-/collections/501/episodes"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let api = make_api(&server).await;
+        let pending = vec![
+            bf(1, Some("2024-06-01"), None),
+            bf(2, Some("2024-06-01"), None),
+        ];
+        let out = mark_backfill_in_subject(&api, 501, &pending, 0)
+            .await
+            .unwrap();
+
+        let mut consumed = out.consumed.clone();
+        consumed.sort_unstable();
+        assert_eq!(consumed, vec![1, 2]);
+        assert_eq!(out.marked, vec![1601, 1701]);
+    }
+
+    #[test]
+    fn pick_episode_single_ep_cross_season_same_day_by_ep_and_rank() {
+        // Case A: BGM `ep` is season-local (1, 2) while `sort` is continuous (16, 17).
+        let eps_with_local_ep = vec![
+            BangumiEpisode {
+                id: 1600,
+                sort: 16.0,
+                ep: 1.0,
+                date: Some("2024-06-01".to_owned()),
+                name: String::new(),
+                name_cn: String::new(),
+            },
+            BangumiEpisode {
+                id: 1700,
+                sort: 17.0,
+                ep: 2.0,
+                date: Some("2024-06-01".to_owned()),
+                name: String::new(),
+                name_cn: String::new(),
+            },
+        ];
+        let picked =
+            pick_episode(&eps_with_local_ep, 2, Some("2024-06-01"), 2, None);
+        assert_eq!(picked.map(|e| e.id), Some(1700));
+
+        // Case B: BGM `ep` is also continuous (16, 17); local `same_day_rank` resolves it.
+        let eps_nonstandard_ep = vec![
+            BangumiEpisode {
+                id: 1600,
+                sort: 16.0,
+                ep: 16.0,
+                date: Some("2024-06-01".to_owned()),
+                name: String::new(),
+                name_cn: String::new(),
+            },
+            BangumiEpisode {
+                id: 1700,
+                sort: 17.0,
+                ep: 17.0,
+                date: Some("2024-06-01".to_owned()),
+                name: String::new(),
+                name_cn: String::new(),
+            },
+        ];
+        let picked = pick_episode(
+            &eps_nonstandard_ep,
+            2,
+            Some("2024-06-01"),
+            2,
+            Some(1),
+        );
+        assert_eq!(picked.map(|e| e.id), Some(1700));
+    }
+
+    #[test]
+    fn pick_episode_same_day_three_eps_skip_middle_with_rank() {
+        let eps = vec![
+            BangumiEpisode {
+                id: 1600,
+                sort: 16.0,
+                ep: 16.0,
+                date: Some("2024-06-01".to_owned()),
+                name: String::new(),
+                name_cn: String::new(),
+            },
+            BangumiEpisode {
+                id: 1700,
+                sort: 17.0,
+                ep: 17.0,
+                date: Some("2024-06-01".to_owned()),
+                name: String::new(),
+                name_cn: String::new(),
+            },
+            BangumiEpisode {
+                id: 1800,
+                sort: 18.0,
+                ep: 18.0,
+                date: Some("2024-06-01".to_owned()),
+                name: String::new(),
+                name_cn: String::new(),
+            },
+        ];
+        assert_eq!(
+            pick_episode(&eps, 1, Some("2024-06-01"), 2, Some(0)).map(|e| e.id),
+            Some(1600)
+        );
+        assert_eq!(
+            pick_episode(&eps, 3, Some("2024-06-01"), 2, Some(2)).map(|e| e.id),
+            Some(1800)
+        );
     }
 
     // ── pick_episode_id: same-day batch tie-breaking ──────────────────────────

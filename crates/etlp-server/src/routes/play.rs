@@ -1050,6 +1050,36 @@ struct PlayedEpisode {
     provider_ids: std::collections::BTreeMap<String, String>,
 }
 
+/// Compute the 0-based same-day ordinal for each episode in a season.
+///
+/// Counts how many distinct episodes in the same season have a strictly smaller
+/// episode index and share the same `YYYY-MM-DD` premiere-date prefix,
+/// regardless of watched status.
+fn compute_season_same_day_ranks(
+    season_dates: &[(i64, Option<&str>)],
+) -> std::collections::HashMap<i64, usize> {
+    let mut by_index: std::collections::BTreeMap<i64, &str> =
+        std::collections::BTreeMap::new();
+    for &(idx, date) in season_dates {
+        if idx <= 0 {
+            continue;
+        }
+        if let Some(day) = date.and_then(|d| d.get(..10)) {
+            by_index.entry(idx).or_insert(day);
+        }
+    }
+    let mut day_counts: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::new();
+    let mut ranks: std::collections::HashMap<i64, usize> =
+        std::collections::HashMap::with_capacity(by_index.len());
+    for (idx, day) in by_index {
+        let count = day_counts.entry(day).or_insert(0);
+        ranks.insert(idx, *count);
+        *count += 1;
+    }
+    ranks
+}
+
 /// Episodes of `data`'s season the user already watched, up to and including the
 /// current episode, for "backfill" marking.
 ///
@@ -1065,12 +1095,12 @@ struct PlayedEpisode {
 async fn emby_played_backfill(
     state: &SharedState,
     data: &PlaybackData,
-) -> Vec<PlayedEpisode> {
+) -> (Vec<PlayedEpisode>, std::collections::HashMap<i64, usize>) {
     if !data.server.is_emby_like()
         || data.series_id.is_empty()
         || data.index.is_none()
     {
-        return Vec::new();
+        return (Vec::new(), std::collections::HashMap::new());
     }
     let cur_index = data.index.unwrap_or_default();
     let base_url = format!("{}://{}", data.scheme, data.netloc);
@@ -1084,9 +1114,25 @@ async fn emby_played_backfill(
         Ok(l) => l,
         Err(e) => {
             debug!("backfill: fetch episodes failed: {e}");
-            return Vec::new();
+            return (Vec::new(), std::collections::HashMap::new());
         }
     };
+
+    let season_dates: Vec<(i64, Option<&str>)> = list
+        .items
+        .iter()
+        .filter_map(|item| {
+            let idx = item.index_number?;
+            if let (Some(season), Some(parent)) =
+                (data.season_number, item.parent_index_number)
+                && season != parent
+            {
+                return None;
+            }
+            Some((idx, item.premiere_date.as_deref()))
+        })
+        .collect();
+    let same_day_ranks = compute_season_same_day_ranks(&season_dates);
 
     let mut out: Vec<PlayedEpisode> = Vec::new();
     let mut seen: std::collections::HashSet<i64> =
@@ -1154,7 +1200,7 @@ async fn emby_played_backfill(
             out.iter().map(|p| p.index).collect(),
         ),
     );
-    out
+    (out, same_day_ranks)
 }
 
 /// Extract Trakt provider ids from a media-server `ProviderIds` map.
@@ -1348,7 +1394,7 @@ async fn backfill_trakt_episodes(
     // Episodes the media server reports watched for this season, minus the
     // current one (handled by the direct /sync/history path above). The query
     // also emits the media-server watch-history debug line.
-    let ms_episodes = emby_played_backfill(state, data).await;
+    let (ms_episodes, _) = emby_played_backfill(state, data).await;
     let earlier_episodes: Vec<&PlayedEpisode> = ms_episodes
         .iter()
         .filter(|p| p.index != cur_index)
@@ -2004,7 +2050,8 @@ async fn sync_bangumi(state: &SharedState, entries: &[SyncEntry<'_>]) {
         // one plus earlier played ones). Earlier played episodes are backfilled
         // even when the current episode did not reach the completion threshold;
         // the current episode itself is only included via `season_completed`.
-        let backfill = emby_played_backfill(state, anchor_data).await;
+        let (backfill, same_day_ranks) =
+            emby_played_backfill(state, anchor_data).await;
 
         let mut pending: std::collections::BTreeMap<i64, Option<String>> =
             backfill
@@ -2147,6 +2194,7 @@ async fn sync_bangumi(state: &SharedState, entries: &[SyncEntry<'_>]) {
                 t.subject_id,
                 t.ep_offset,
                 date_preference,
+                &same_day_ranks,
                 &mut pending,
                 &mut touched,
             )
@@ -2217,6 +2265,7 @@ async fn sync_bangumi(state: &SharedState, entries: &[SyncEntry<'_>]) {
                 t.subject_id,
                 t.ep_offset,
                 date_preference,
+                &same_day_ranks,
                 &mut pending,
                 &mut touched,
             )
@@ -2263,10 +2312,11 @@ async fn process_backfill_collection(
     subject_id: u64,
     ep_offset: i64,
     date_preference: etlp_config::DatePreference,
+    same_day_ranks: &std::collections::HashMap<i64, usize>,
     pending: &mut std::collections::BTreeMap<i64, Option<String>>,
     touched: &mut std::collections::HashSet<u64>,
 ) -> usize {
-    let candidates: Vec<(i64, Option<String>)> =
+    let candidates: Vec<etlp_sync::BackfillEpisode> =
         match (date_preference, tmdb_series_id) {
             (etlp_config::DatePreference::Tmdb, Some(tid)) => {
                 let mut list = Vec::with_capacity(pending.len());
@@ -2276,11 +2326,22 @@ async fn process_backfill_collection(
                     } else {
                         None
                     };
-                    list.push((i, tmdb_d.or_else(|| d.clone())));
+                    list.push(etlp_sync::BackfillEpisode {
+                        index: i,
+                        air_date: tmdb_d.or_else(|| d.clone()),
+                        same_day_rank: same_day_ranks.get(&i).copied(),
+                    });
                 }
                 list
             }
-            _ => pending.iter().map(|(i, d)| (*i, d.clone())).collect(),
+            _ => pending
+                .iter()
+                .map(|(&i, d)| etlp_sync::BackfillEpisode {
+                    index: i,
+                    air_date: d.clone(),
+                    same_day_rank: same_day_ranks.get(&i).copied(),
+                })
+                .collect(),
         };
     let mut consumed_count = match etlp_sync::mark_backfill_in_subject(
         api,
@@ -2314,7 +2375,7 @@ async fn process_backfill_collection(
     if !pending.is_empty() {
         match date_preference {
             etlp_config::DatePreference::Tmdb => {
-                let mut emby_candidates: Vec<(i64, Option<String>)> =
+                let mut emby_candidates: Vec<etlp_sync::BackfillEpisode> =
                     Vec::new();
                 for (&idx, emby_date) in pending.iter() {
                     if emby_date.is_some() {
@@ -2324,7 +2385,11 @@ async fn process_backfill_collection(
                             emby_date = ?emby_date,
                             "bangumi: retrying pending backfill episode with Emby air_date fallback"
                         );
-                        emby_candidates.push((idx, emby_date.clone()));
+                        emby_candidates.push(etlp_sync::BackfillEpisode {
+                            index: idx,
+                            air_date: emby_date.clone(),
+                            same_day_rank: same_day_ranks.get(&idx).copied(),
+                        });
                     }
                 }
                 if !emby_candidates.is_empty()
@@ -2352,7 +2417,7 @@ async fn process_backfill_collection(
             }
             etlp_config::DatePreference::Emby => {
                 if let Some(tid) = tmdb_series_id {
-                    let mut tmdb_candidates: Vec<(i64, Option<String>)> =
+                    let mut tmdb_candidates: Vec<etlp_sync::BackfillEpisode> =
                         Vec::new();
                     for (&idx, emby_date) in pending.iter() {
                         if let Ok(ep_num) = u32::try_from(idx)
@@ -2368,7 +2433,13 @@ async fn process_backfill_collection(
                                 "bangumi: retrying pending backfill episode \
                                  with TMDB air_date fallback"
                             );
-                            tmdb_candidates.push((idx, Some(tmdb_date)));
+                            tmdb_candidates.push(etlp_sync::BackfillEpisode {
+                                index: idx,
+                                air_date: Some(tmdb_date),
+                                same_day_rank: same_day_ranks
+                                    .get(&idx)
+                                    .copied(),
+                            });
                         }
                     }
                     if !tmdb_candidates.is_empty()
@@ -3257,5 +3328,26 @@ mod tests {
         assert_eq!(item.ids.tvdb, Some(12016785));
         // Episode-level provider ids resolve without season/episode hierarchy.
         assert!(item.episode.is_none());
+    }
+
+    #[test]
+    fn compute_season_same_day_ranks_counts_all_and_deduplicates() {
+        let season_dates = vec![
+            // Out-of-order, multi-version duplicate for E01, 3 eps on 06-01.
+            (3, Some("2024-06-01T00:00:00.0000000Z")),
+            (1, Some("2024-06-01T00:00:00.0000000Z")),
+            (1, Some("2024-06-01T00:00:00.0000000Z")),
+            (2, Some("2024-06-01T00:00:00.0000000Z")),
+            (4, Some("2024-06-08T00:00:00.0000000Z")),
+            (5, None),
+            (0, Some("2024-06-01T00:00:00.0000000Z")),
+        ];
+        let ranks = super::compute_season_same_day_ranks(&season_dates);
+        assert_eq!(ranks.get(&1), Some(&0));
+        assert_eq!(ranks.get(&2), Some(&1));
+        assert_eq!(ranks.get(&3), Some(&2));
+        assert_eq!(ranks.get(&4), Some(&0));
+        assert_eq!(ranks.get(&5), None);
+        assert_eq!(ranks.get(&0), None);
     }
 }
