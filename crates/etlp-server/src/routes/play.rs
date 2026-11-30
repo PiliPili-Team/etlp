@@ -2220,18 +2220,19 @@ async fn sync_bangumi(state: &SharedState, entries: &[SyncEntry<'_>]) {
             }
         }
 
-        // When not following media server history across split collections,
-        // prune any remaining history from earlier collections and only retain
-        // episodes that were actually watched in this player session.
-        if !history_follow {
-            let season_completed_indices: std::collections::HashSet<i64> =
-                season_completed.iter().map(|(_, idx)| *idx).collect();
-            pending.retain(|idx, _| season_completed_indices.contains(idx));
-        }
-
         // Phase 2 — remaining collections (for split arcs or backfilled history).
+        // When `history_follow` is off, only collections containing at least
+        // one episode completed in this session are processed (still backfilling
+        // earlier Emby-played episodes within those touched collections), while
+        // older untouched collections are left alone.
+        let season_completed_indices: std::collections::HashSet<i64> =
+            season_completed.iter().map(|(_, idx)| *idx).collect();
         for _ in 0..MAX_COLLECTIONS {
-            let Some(&rem_index) = pending.keys().next() else {
+            let Some(rem_index) = next_phase2_anchor(
+                &pending,
+                history_follow,
+                &season_completed_indices,
+            ) else {
                 break;
             };
             let rem_date = pending.get(&rem_index).cloned().flatten();
@@ -2257,7 +2258,7 @@ async fn sync_bangumi(state: &SharedState, entries: &[SyncEntry<'_>]) {
                 let _ = pending.remove(&rem_index);
                 continue;
             };
-            let consumed = process_backfill_collection(
+            let _consumed = process_backfill_collection(
                 &api,
                 &tmdb,
                 tmdb_series_id,
@@ -2270,9 +2271,9 @@ async fn sync_bangumi(state: &SharedState, entries: &[SyncEntry<'_>]) {
                 &mut touched,
             )
             .await;
-            if consumed == 0 {
-                // Matched nothing in this subject: drop the anchor so the
-                // loop cannot spin on the same episode.
+            if pending.contains_key(&rem_index) {
+                // Anchor was not consumed by its resolved subject: drop it so
+                // the loop cannot spin on the same episode.
                 let _ = pending.remove(&rem_index);
             }
         }
@@ -2290,6 +2291,30 @@ async fn sync_bangumi(state: &SharedState, entries: &[SyncEntry<'_>]) {
                 }
             }
         }
+    }
+}
+
+/// Choose the next anchor episode index for Phase 2 backfill collection lookup.
+///
+/// - When `history_follow` is enabled, any remaining episode in `pending`
+///   drives the next collection lookup (oldest first).
+/// - When `history_follow` is disabled, only episodes completed in the current
+///   player session (`season_completed_indices`) may open a new collection —
+///   preserving earlier Emby-played episodes in `pending` so they are still
+///   backfilled within those touched collections, while stopping before older
+///   untouched collections.
+fn next_phase2_anchor(
+    pending: &std::collections::BTreeMap<i64, Option<String>>,
+    history_follow: bool,
+    season_completed_indices: &std::collections::HashSet<i64>,
+) -> Option<i64> {
+    if history_follow {
+        pending.keys().next().copied()
+    } else {
+        pending
+            .keys()
+            .find(|idx| season_completed_indices.contains(idx))
+            .copied()
     }
 }
 
@@ -3349,5 +3374,47 @@ mod tests {
         assert_eq!(ranks.get(&4), Some(&0));
         assert_eq!(ranks.get(&5), None);
         assert_eq!(ranks.get(&0), None);
+    }
+
+    #[test]
+    fn next_phase2_anchor_respects_history_follow_and_cross_arc_sessions() {
+        let mut pending: std::collections::BTreeMap<i64, Option<String>> = (1
+            ..=12)
+            .map(|i| (i, Some("2024-06-01".to_owned())))
+            .collect();
+        let completed: std::collections::HashSet<i64> =
+            [12, 13].into_iter().collect();
+
+        // history_follow = true: picks earliest remaining episode (1).
+        assert_eq!(
+            super::next_phase2_anchor(&pending, true, &completed),
+            Some(1)
+        );
+
+        // history_follow = false: picks E12 (completed in this session) while
+        // leaving E01..E11 in `pending` so E12's collection can backfill them.
+        assert_eq!(
+            super::next_phase2_anchor(&pending, false, &completed),
+            Some(12)
+        );
+
+        // After E12's collection (E05..E12) is consumed, only untouched earlier
+        // collection episodes (E01..E04) remain → stops when history_follow=false.
+        for i in 5..=12 {
+            pending.remove(&i);
+        }
+        assert_eq!(
+            super::next_phase2_anchor(&pending, false, &completed),
+            None
+        );
+        assert_eq!(
+            super::next_phase2_anchor(&pending, true, &completed),
+            Some(1)
+        );
+
+        // Empty season_completed with history_follow = false: never opens Phase 2.
+        let empty: std::collections::HashSet<i64> =
+            std::collections::HashSet::new();
+        assert_eq!(super::next_phase2_anchor(&pending, false, &empty), None);
     }
 }
