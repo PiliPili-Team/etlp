@@ -483,10 +483,13 @@ fn persist_window_state(window: &tauri::Window) {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn apply_window_material(window: &tauri::WebviewWindow) {
+    // Match the dark opaque shell (`--material-layer-surface: rgb(25, 29, 38)`)
+    // with alpha = 255 so WebView2 stays on its opaque compositing fast path
+    // instead of transparent DirectComposition alpha blending.
     if let Err(e) =
-        window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)))
+        window.set_background_color(Some(tauri::window::Color(25, 29, 38, 255)))
     {
-        eprintln!("[etlp] transparent background: {e}");
+        eprintln!("[etlp] opaque background: {e}");
     }
 }
 
@@ -786,9 +789,9 @@ pub fn run() {
                     let _ = window.set_icon(icon);
                 }
                 // ── Window material ───────────────────────────────────────────
-                // Keep the native window transparent; the visible material is
-                // rendered by CSS, with live backdrop blur enabled only by an
-                // explicit display preference.
+                // Keep the native window opaque to match `tauri.conf.json`
+                // (`transparent: false`) and avoid WebView2 alpha-compositing
+                // overhead during high-frequency scrolling.
                 apply_window_material(&window);
                 // Show the main window on launch; tauri.conf.json sets
                 // visible:false so the OS doesn't flash an unstyled frame.

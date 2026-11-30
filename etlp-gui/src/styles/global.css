@@ -198,40 +198,17 @@ body.platform-linux {
     flex-direction: column;
     position: relative;
     height: 100%;
-    isolation: isolate;
-    background: var(--material-surface);
+    --app-shell-bg: color-mix(
+        in srgb,
+        var(--material-layer-surface) var(--material-opacity-percent),
+        var(--material-surface)
+    );
+    background: var(--app-shell-bg);
     overflow: hidden;
     border-radius: 12px;
     clip-path: inset(0 round 12px);
     border: none;
     box-shadow: inset 0 0 0 1px rgba(216, 238, 245, 0.02);
-}
-
-.app::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    background: color-mix(
-        in srgb,
-        var(--material-layer-surface) var(--material-opacity-percent),
-        transparent
-    );
-}
-
-.app.live-backdrop::before {
-    backdrop-filter: blur(var(--material-blur));
-    -webkit-backdrop-filter: blur(var(--material-blur));
-}
-
-.app::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    background: rgba(36, 41, 54, calc(var(--material-density) * 0.18));
 }
 
 .app.window-focused {
@@ -271,7 +248,6 @@ body.platform-linux .app {
     display: flex;
     align-items: flex-end;
     padding: 0 14px 7px;
-    -webkit-app-region: drag;
     user-select: none;
     flex-shrink: 0;
     border-bottom: none;
@@ -292,7 +268,6 @@ body:not(.platform-macos) .titlebar {
     min-width: 0;
     height: 50px;
     padding: 0 12px;
-    -webkit-app-region: drag;
     user-select: none;
 }
 
@@ -329,7 +304,6 @@ body:not(.platform-macos) .titlebar {
     left: var(--sidebar-w);
     height: 44px;
     z-index: 20;
-    -webkit-app-region: drag;
     user-select: none;
 }
 
@@ -339,7 +313,6 @@ body:not(.platform-macos) .titlebar {
     right: 0;
     display: flex;
     height: 34px;
-    -webkit-app-region: no-drag;
 }
 
 .window-control {
@@ -356,7 +329,6 @@ body:not(.platform-macos) .titlebar {
     transition:
         background 0.1s,
         color 0.1s;
-    -webkit-app-region: no-drag;
 }
 
 .window-control:hover {
@@ -382,23 +354,20 @@ body:not(.platform-macos) .titlebar {
     display: flex;
     flex: 1;
     min-height: 0;
-    background: transparent;
-    contain: layout paint;
+    background: var(--app-shell-bg);
 }
 
 /* ── Sidebar ─────────────────────────────────────────────────────────── */
 .sidebar {
     width: var(--sidebar-w);
     flex-shrink: 0;
-    background: transparent;
+    background: var(--app-shell-bg);
     border-inline-end: none;
     display: flex;
     flex-direction: column;
     overflow-y: auto;
     overscroll-behavior: contain;
-    contain: layout paint;
     padding: 10px 0 20px;
-    -webkit-app-region: drag;
 }
 
 body.platform-macos .app.brand-hidden .sidebar {
@@ -429,7 +398,6 @@ body.platform-linux .app.brand-hidden .sidebar {
     color: var(--text-3);
     padding: 14px 16px 4px;
     text-transform: uppercase;
-    -webkit-app-region: no-drag;
 }
 
 /* ── Nav item ────────────────────────────────────────────────────────── */
@@ -447,7 +415,6 @@ body.platform-linux .app.brand-hidden .sidebar {
     transition:
         background 0.12s,
         color 0.12s;
-    -webkit-app-region: no-drag;
     user-select: none;
 }
 
@@ -504,16 +471,9 @@ body.platform-linux .app.brand-hidden .sidebar {
     flex: 1;
     overflow-y: auto;
     overscroll-behavior: contain;
-    contain: layout paint;
     padding: 24px 26px 36px;
     min-width: 0;
-    background: transparent;
-}
-
-.sidebar,
-.content {
-    backface-visibility: hidden;
-    transform: translateZ(0);
+    background: var(--app-shell-bg);
 }
 
 body.platform-windows .content {
@@ -677,7 +637,6 @@ body.platform-windows .content {
     display: flex;
     align-items: center;
     gap: 8px;
-    -webkit-app-region: no-drag;
 }
 
 .icon-picker-control {
@@ -1105,7 +1064,6 @@ body.platform-windows .content {
     transition:
         border-color 0.15s,
         box-shadow 0.15s;
-    -webkit-app-region: no-drag;
 }
 
 .input:focus {
@@ -1145,7 +1103,6 @@ body.platform-windows .content {
     background-repeat: no-repeat;
     background-position: right 10px center;
     cursor: pointer;
-    -webkit-app-region: no-drag;
     min-width: 160px;
     transition:
         border-color 0.15s,
@@ -1171,7 +1128,6 @@ body.platform-windows .content {
     padding: 2px;
     gap: 2px;
     user-select: none;
-    -webkit-app-region: no-drag;
 }
 
 .segmented-tab {
@@ -1229,7 +1185,6 @@ body.platform-windows .content {
     background: rgba(255, 255, 255, 0.045);
     color: var(--text-2);
     cursor: pointer;
-    -webkit-app-region: no-drag;
     user-select: none;
     transition:
         background 0.12s,
@@ -1256,7 +1211,6 @@ body.platform-windows .content {
     flex-wrap: wrap;
     gap: 6px;
     padding: 4px 0;
-    -webkit-app-region: no-drag;
 }
 
 .tag {
@@ -1323,7 +1277,6 @@ body.platform-windows .content {
     display: flex;
     gap: 6px;
     margin-top: 8px;
-    -webkit-app-region: no-drag;
 }
 
 .tag-input {
@@ -1404,7 +1357,6 @@ body.platform-windows .content {
     transition:
         background 0.12s,
         transform 0.1s;
-    -webkit-app-region: no-drag;
 }
 .btn:hover {
     background: rgba(255, 255, 255, 0.1);
@@ -1457,7 +1409,6 @@ body.platform-windows .content {
     font-weight: 600;
     font-family: inherit;
     cursor: pointer;
-    -webkit-app-region: no-drag;
 }
 .update-banner-btn:hover {
     filter: brightness(1.08);
@@ -1475,7 +1426,6 @@ body.platform-windows .content {
     font-size: 12px;
     cursor: pointer;
     flex-shrink: 0;
-    -webkit-app-region: no-drag;
 }
 .update-banner-close:hover {
     background: var(--surface-hover);
@@ -1530,7 +1480,6 @@ body.platform-windows .content {
     font-weight: 600;
     font-family: inherit;
     cursor: pointer;
-    -webkit-app-region: no-drag;
     flex-shrink: 0;
 }
 .update-result-install:hover {
@@ -1554,7 +1503,6 @@ body.platform-windows .content {
     line-height: 1;
     cursor: pointer;
     flex-shrink: 0;
-    -webkit-app-region: no-drag;
 }
 .update-result-close:hover {
     background: var(--surface-hover);
@@ -1804,7 +1752,6 @@ body.platform-windows .content {
     transition:
         background 0.12s,
         color 0.12s;
-    -webkit-app-region: no-drag;
 }
 .log-source-tab + .log-source-tab {
     border-inline-start: 1px solid var(--border);
