@@ -809,6 +809,9 @@ export default function App() {
             void getCurrentWebview()
                 .setZoom(displayZoomFactor(display))
                 .catch(() => {});
+            void invoke("set_window_visual_style", {
+                style: display.uiStyle,
+            }).catch(() => {});
         } catch {
             // Standalone browser previews do not provide Tauri's webview API.
         }

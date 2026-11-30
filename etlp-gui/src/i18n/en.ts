@@ -428,6 +428,13 @@ export const en: typeof zhCN = {
     sys_app_icon_too_small:
         "Image resolution is too low ({size}); at least 512x512 is required",
     sys_app_icon_invalid: "Choose a valid PNG image",
+    sys_ui_style: "Visual Style",
+    sys_ui_style_desc: "Switch between Classic Black and Slate Dark palettes",
+    sys_ui_style_classic: "Classic Black",
+    sys_ui_style_slate: "Slate Dark",
+    sys_accent_nav: "Accent Active Sidebar Item",
+    sys_accent_nav_desc:
+        "Highlight the active sidebar item with the accent color instead of a neutral fill",
     sys_material_opacity: "Material Strength",
     sys_material_opacity_desc:
         "0% blends into the window base; 100% shows the most solid panel material",

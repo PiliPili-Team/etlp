@@ -11,7 +11,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import type { LangMode, DisplaySettings, AccentColor } from "../display";
+import type { LangMode, DisplaySettings, AccentColor, UiStyle } from "../display";
 import { ACCENT_PALETTES } from "../display";
 import { useI18n } from "../i18n";
 import type { I18nKey } from "../i18n";
@@ -2434,6 +2434,12 @@ function SystemSection({
                     onChange={(v) => onDisplayChange({ accentColor: v })}
                 />
                 <ToggleRow
+                    label={t("sys_accent_nav")}
+                    desc={t("sys_accent_nav_desc")}
+                    checked={display.accentSidebarActive ?? false}
+                    onChange={(v) => onDisplayChange({ accentSidebarActive: v })}
+                />
+                <ToggleRow
                     label={t("sys_brand_logo")}
                     desc={t("sys_brand_logo_desc")}
                     checked={display.showBrandLogo ?? true}
@@ -2450,6 +2456,16 @@ function SystemSection({
                     value={display.customBrandName ?? ""}
                     placeholder={t("app_name")}
                     onCommit={(v) => onDisplayChange({ customBrandName: v.trim() })}
+                />
+                <SegmentedRow
+                    label={t("sys_ui_style")}
+                    desc={t("sys_ui_style_desc")}
+                    value={display.uiStyle ?? "classic"}
+                    options={[
+                        { value: "classic", label: t("sys_ui_style_classic") },
+                        { value: "slate", label: t("sys_ui_style_slate") },
+                    ]}
+                    onChange={(v) => onDisplayChange({ uiStyle: v as UiStyle })}
                 />
                 <SliderRow
                     label={t("sys_material_opacity")}

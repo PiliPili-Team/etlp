@@ -9,6 +9,7 @@ export type AccentColor =
     | "green";
 
 export type ThemeMode = "system" | "light" | "dark";
+export type UiStyle = "classic" | "slate";
 export type LangMode =
     | "system"
     | "zh-CN"
@@ -74,11 +75,13 @@ export function isRTL(lang: LangMode): boolean {
 
 export interface DisplaySettings {
     theme: ThemeMode;
+    uiStyle: UiStyle;
     lang: LangMode;
     fontSize: number;
     zoom: number;
     fontFamily: string;
     accentColor: AccentColor;
+    accentSidebarActive: boolean;
     showBrandLogo: boolean;
     customBrandName: string;
     materialOpacity: number;
@@ -104,11 +107,13 @@ export const ACCENT_PALETTES: Record<AccentColor, [string, string, string]> = {
 export function defaultDisplay(): DisplaySettings {
     return {
         theme: "system",
+        uiStyle: "classic",
         lang: "system",
         fontSize: 13,
         zoom: 1,
         fontFamily: "",
         accentColor: "blue",
+        accentSidebarActive: false,
         showBrandLogo: true,
         customBrandName: "",
         materialOpacity: 100,
@@ -141,6 +146,11 @@ export function loadDisplay(): DisplaySettings {
                 : storedOpacity;
             return {
                 ...parsed,
+                uiStyle:
+                    parsed.uiStyle === "slate" || parsed.uiStyle === "glass"
+                        ? "slate"
+                        : "classic",
+                accentSidebarActive: parsed.accentSidebarActive === true,
                 customBrandName:
                     typeof parsed.customBrandName === "string"
                         ? parsed.customBrandName
@@ -166,6 +176,8 @@ export function applyDisplay(s: DisplaySettings) {
     const root = document.documentElement;
     // Light mode is not yet ready; force dark unconditionally.
     root.setAttribute("data-theme", "dark");
+    root.setAttribute("data-ui-style", s.uiStyle === "slate" ? "slate" : "classic");
+    root.setAttribute("data-accent-nav", s.accentSidebarActive ? "true" : "false");
     root.setAttribute("dir", isRTL(s.lang) ? "rtl" : "ltr");
 
     // Native webview zoom is applied from App.tsx. Keeping CSS zoom off avoids

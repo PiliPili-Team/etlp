@@ -482,13 +482,16 @@ fn persist_window_state(window: &tauri::Window) {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn apply_window_material(window: &tauri::WebviewWindow) {
-    // Match the dark opaque shell (`--material-layer-surface: rgb(25, 29, 38)`)
-    // with alpha = 255 so WebView2 stays on its opaque compositing fast path
-    // instead of transparent DirectComposition alpha blending.
-    if let Err(e) =
-        window.set_background_color(Some(tauri::window::Color(25, 29, 38, 255)))
-    {
+fn apply_window_material(window: &tauri::WebviewWindow, style: &str) {
+    // Keep the native window opaque (alpha = 255) on all styles so WebView2
+    // stays on its opaque compositing fast path; only sync the base color to
+    // avoid flashes around the active palette.
+    let color = if style == "slate" {
+        tauri::window::Color(25, 29, 38, 255)
+    } else {
+        tauri::window::Color(13, 13, 15, 255)
+    };
+    if let Err(e) = window.set_background_color(Some(color)) {
         eprintln!("[etlp] opaque background: {e}");
     }
 }
@@ -504,7 +507,12 @@ fn apply_window_frame(window: &tauri::WebviewWindow) {
 fn apply_window_frame(_window: &tauri::WebviewWindow) {}
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn apply_window_material(_window: &tauri::WebviewWindow) {}
+fn apply_window_material(_window: &tauri::WebviewWindow, _style: &str) {}
+
+#[tauri::command]
+fn set_window_visual_style(window: tauri::WebviewWindow, style: String) {
+    apply_window_material(&window, &style);
+}
 
 // ── Windows UAC elevation ─────────────────────────────────────────────────────
 
@@ -789,10 +797,10 @@ pub fn run() {
                     let _ = window.set_icon(icon);
                 }
                 // ── Window material ───────────────────────────────────────────
-                // Keep the native window opaque to match `tauri.conf.json`
-                // (`transparent: false`) and avoid WebView2 alpha-compositing
-                // overhead during high-frequency scrolling.
-                apply_window_material(&window);
+                // Default to the opaque classic dark shell on startup; the
+                // frontend syncs the user's saved `uiStyle` via
+                // `set_window_visual_style` once mounted.
+                apply_window_material(&window, "classic");
                 // Show the main window on launch; tauri.conf.json sets
                 // visible:false so the OS doesn't flash an unstyled frame.
                 // When silent start is enabled the window stays hidden and the
@@ -880,6 +888,7 @@ pub fn run() {
             commands::import_bangumi_map,
             commands::import_bangumi_map_url,
             commands::validate_regex,
+            set_window_visual_style,
         ])
         .on_window_event(|window, event| {
             match event {

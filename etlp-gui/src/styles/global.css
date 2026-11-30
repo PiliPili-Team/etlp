@@ -156,6 +156,66 @@
     --shadow-md: 0 12px 28px rgba(0, 0, 0, 0.18);
 }
 
+/* ── Classic pure-black dark style (pre-glass macOS Dark palette) ─────── */
+:root[data-ui-style="classic"] {
+    --window-bg: #0d0d0f;
+    --window-tint: #0d0d0f;
+    --pane-bg: #1c1c1e;
+    --material-surface: #0d0d0f;
+    --material-layer-surface: #1c1c1e;
+    --sidebar-bg: #1c1c1e;
+    --pane-border: rgba(255, 255, 255, 0.08);
+    --bg: #0d0d0f;
+    --surface: #1c1c1e;
+    --surface-alt: #2c2c2e;
+    --surface-hover: #3a3a3c;
+    --surface-strong: #1c1c1e;
+    --overview-meta-bg: #2c2c2e;
+    --bg-2: #2c2c2e;
+    --bg-hover: #3a3a3c;
+    --bg-input: #2c2c2e;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-row: rgba(255, 255, 255, 0.05);
+    --toggle-on: var(--accent);
+    --toggle-off: #3a3a3c;
+    --shadow-sm: 0 1px 4px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.04);
+    --shadow-md: 0 4px 20px rgba(0, 0, 0, 0.5);
+}
+
+:root[data-ui-style="classic"] body {
+    background: #0d0d0f;
+}
+
+:root[data-ui-style="classic"] .app {
+    --app-shell-bg: #0d0d0f;
+    background: #0d0d0f;
+}
+
+:root[data-ui-style="classic"] .sidebar {
+    background: #1c1c1e;
+    border-inline-end: 1px solid var(--border);
+}
+
+:root[data-ui-style="classic"] .settings-group,
+:root[data-ui-style="classic"] .log-container,
+:root[data-ui-style="classic"] .modal-card,
+:root[data-ui-style="classic"] .confirm-card,
+:root[data-ui-style="classic"] .update-result,
+:root[data-ui-style="classic"] .update-banner,
+:root[data-ui-style="classic"] .overview-hero {
+    --material-layer-bg: color-mix(
+        in srgb,
+        var(--surface) var(--material-opacity-percent),
+        var(--bg)
+    );
+    border-color: var(--border);
+}
+
+:root[data-ui-style="classic"] .input {
+    background: var(--bg-input);
+    border-color: var(--border);
+}
+
 /* Material helpers keep text fully opaque while only the translucent layers
    respond to the user-facing material opacity slider. */
 .settings-group,
@@ -446,6 +506,12 @@ body.platform-linux .app.brand-hidden .sidebar {
 
 :root[data-theme="dark"] .nav-item:hover {
     color: #fff;
+}
+
+:root[data-accent-nav="true"] .nav-item.active,
+:root[data-accent-nav="true"] .nav-item.active:hover {
+    background: var(--accent-soft);
+    color: var(--accent);
 }
 
 /* Icon: no background box, just the SVG */
