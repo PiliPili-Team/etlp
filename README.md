@@ -1,5 +1,10 @@
 # etlp
 
+> [!IMPORTANT]
+> **项目更名与仓库迁移公告**：`etlp` 已更名为 **Kiseki** 并迁移至独立仓库 **[PiliPili-Squad/Kiseki](https://github.com/PiliPili-Squad/Kiseki)**。本仓库（`PiliPili-Team/etlp`）在发布最后一版过渡版本 `v0.3.1` 后将停止维护，后续新版本、功能更新与问题反馈请前往新仓库。
+>
+> - **自动迁移（推荐）**：当前使用 `etlp` 桌面端（`<= v0.3.0`）的用户，可直接通过应用内「检查更新」先升级到 `v0.3.1`；重启后再次检查更新即可自动连接至 `PiliPili-Squad/Kiseki` 并一键迁移至 `Kiseki`（`v0.4.0+`），现有配置、授权凭证与映射将自动无损保留。
+> - **手动安装**：也可直接前往 [PiliPili-Squad/Kiseki Releases](https://github.com/PiliPili-Squad/Kiseki/releases) 下载对应平台安装包。
 [![CI Rust](https://github.com/PiliPili-Team/etlp/actions/workflows/ci-rust.yml/badge.svg)](https://github.com/PiliPili-Team/etlp/actions/workflows/ci-rust.yml)
 [![CI App](https://github.com/PiliPili-Team/etlp/actions/workflows/ci-app.yml/badge.svg)](https://github.com/PiliPili-Team/etlp/actions/workflows/ci-app.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
